@@ -5,13 +5,14 @@ from pathlib import Path
 import torch
 from PIL import Image, ImageOps
 
-from ablation import OUTPUT, SEEDS, VARIANTS, build_model
+from ablation import ARCHIVE, SEEDS, VARIANTS, build_model
+from compute_device import DEVICE, device_summary
 from pet_data import ROOT
 from train_cnn import CLASS_NAMES, IMAGE_SIZE, IMAGE_TRANSFORM
 
 
 def predict(image_path, variant, seed):
-    path = OUTPUT / "checkpoints" / f"{variant}_{seed}.pt"
+    path = ARCHIVE / "checkpoints" / f"{variant}_{seed}.pt"
     saved = torch.load(path, map_location="cpu", weights_only=True)
     if (saved["variant"], saved["seed"]) != (variant, seed):
         raise ValueError(f"权重文件与模型或种子不匹配：{path.name}")
@@ -20,13 +21,13 @@ def predict(image_path, variant, seed):
 
     model = build_model(variant)
     model.load_state_dict(saved["model_state_dict"])
-    model.eval()
+    model.to(DEVICE).eval()
     # 与训练时的 load_images 一致。模型内部会进行归一化。
     with Image.open(image_path) as image:
         rgb = ImageOps.exif_transpose(image).convert("RGB")
         batch = IMAGE_TRANSFORM(rgb).unsqueeze(0)
     with torch.inference_mode():
-        probabilities = model(batch).softmax(dim=1)[0]
+        probabilities = model(batch.to(DEVICE)).softmax(dim=1)[0].cpu()
     return dict(zip(CLASS_NAMES, probabilities.tolist(), strict=True))
 
 
@@ -37,6 +38,7 @@ def main():
     parser.add_argument("--variant", choices=VARIANTS, default="improved", help="模型结构")
     parser.add_argument("--seed", type=int, choices=SEEDS, default=42, help="训练时使用的随机种子")
     args = parser.parse_args()
+    print(device_summary())
     try:
         scores = predict(args.image, args.variant, args.seed)
     except (OSError, ValueError) as exc:

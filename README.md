@@ -47,14 +47,14 @@
 
 ## 网络结构
 
-[预处理](train_cnn.py#L22-L28)将 RGB 照片等比缩放、中心裁剪到 96 × 96。[八层 CNN](train_cnn_optimized.py#L25-L56) 把像素值映射到 [−1, 1]，再送入四组卷积。每组包含两层 3 × 3 卷积，组末用最大池化将高宽减半。最后对 192 张特征图分别取平均值，经过 Dropout（训练时丢弃率 0.25）和全连接层，输出猫、狗两个分数。
+[预处理](train_cnn.py#L23-L29)将 RGB 照片等比缩放、中心裁剪到 96 × 96。[八层 CNN](train_cnn_optimized.py#L23-L54) 把像素值映射到 [−1, 1]，再送入四组卷积。每组包含两层 3 × 3 卷积，组末用最大池化将高宽减半。最后对 192 张特征图分别取平均值，经过 Dropout（训练时丢弃率 0.25）和全连接层，输出猫、狗两个分数。
 
 ![八层卷积网络。四组池化后的形状依次为 32×48×48、64×24×24、128×12×12、192×6×6。第一组先用 SE 给特征图加权，再与补齐通道的输入相加。](docs/figures/architecture.png)
 
 图中尺寸按通道数、高、宽排列，BN 表示批归一化。四种八层模型共用同一套卷积结构，差别在每组第二次批归一化之后。
 
-- [压缩与激励模块（SE）](ablation.py#L24-L37) 先对每个通道取空间平均值，再让所有均值一起经过两层全连接和中间的 ReLU。第一组的维度为 `32 → 4 → 32`。Sigmoid 给出 32 个权重，同一通道的所有位置共享一个权重。
-- [残差连接](ablation.py#L40-L56) 让输入绕过卷积分支。第一组把 3 个通道补到 32 个，和加权后的特征逐元素相加，再做 ReLU 和池化。补零不引入可训练参数。
+- [压缩与激励模块（SE）](ablation.py#L26-L39) 先对每个通道取空间平均值，再让所有均值一起经过两层全连接和中间的 ReLU。第一组的维度为 `32 → 4 → 32`。Sigmoid 给出 32 个权重，同一通道的所有位置共享一个权重。
+- [残差连接](ablation.py#L42-L58) 让输入绕过卷积分支。第一组把 3 个通道补到 32 个，和加权后的特征逐元素相加，再做 ReLU 和池化。补零不引入可训练参数。
 
 ### 从代码检查实验设计
 
@@ -66,18 +66,29 @@
 
 [第 5 页的对照](verify_ablation.py#L85-L113) 固定了照片顺序，但 SE 初始化会额外消耗随机数。建模后重设种子，普通八层和组合版首批增强图逐像素一致的数量才从 0/32 变成 32/32。
 
-[训练代码](ablation.py#L79-L108) 使用 AdamW、OneCycleLR、峰值学习率 0.003、权重衰减 0.01 和批大小 32。训练时随机水平翻转、平移，验证和测试使用固定预处理。每次训练 40 轮，优先选验证准确率最高的一轮，同分时选验证损失更低的一轮，两项都相同时保留较早的一轮。
+[训练代码](ablation.py#L81-L110) 使用 AdamW、OneCycleLR、峰值学习率 0.003、权重衰减 0.01 和批大小 32。训练时随机水平翻转、平移，验证和测试使用固定预处理。每次训练 40 轮，优先选验证准确率最高的一轮，同分时选验证损失更低的一轮，两项都相同时保留较早的一轮。
 
 ## 运行环境与算力
 
-**单图预测和答辩复核用 CPU 即可，装好依赖后可以离线运行。** [训练脚本](train_cnn_optimized.py#L19-L22)在支持 MPS 的 Mac 上使用 Apple GPU，否则使用 CPU。下面的 Windows 和 Linux 流程无需独立显卡。即使安装了 CUDA 版 PyTorch，当前代码也不会自动选择 NVIDIA GPU。
+[设备选择代码](compute_device.py)在程序启动时检查 PyTorch 可用的计算后端。训练、验证、测试、自训 CNN 和预训练 ResNet18 预测共用同一套规则。运行时会显示实际选中的设备。
+
+| 运行平台 | 优先使用 | 加速不可用时 |
+|---|---|---|
+| Windows、Linux | NVIDIA GPU，要求 `torch.cuda.is_available()` 为真 | CPU |
+| macOS | Apple GPU，要求 `torch.backends.mps.is_available()` 为真 | CPU |
+
+图片解码和随机增强在 CPU 上完成，每批输入、标签和模型参数在同一设备上计算。选中的权重保存为 CPU 张量，便于跨设备加载。ResNet18 的类别概率归并和 [答辩数值复核](verify_ablation.py)保留在 CPU 上，以便使用双精度计算。
+
+### 实测环境与训练预算
+
+下表记录[原始实验版本](https://github.com/TanTaiwoo07/cat-dog-classification/tree/5e92a2bc241862193e52054c770f44e103396d5b)在同一台 Mac 上的测速结果。CUDA 尚无实机耗时数据。
 
 | 本次实测环境 | 配置 |
 |---|---|
 | 设备 | Apple M5 Pro，18 核 CPU、20 核 GPU、48 GB 统一内存 |
 | 系统 | macOS 27.3.1 · arm64 · Python 3.12.16 |
 | 依赖 | PyTorch 2.15.0 · torchvision 0.29.2 · NumPy 2.5.5 · Pillow 13.0.0 |
-| 计算设备 | 训练和验证用 MPS，单图预测、数值复核和最终测试用 CPU |
+| 原始测速分工 | 训练和验证用 MPS，单图预测、数值复核和最终测试用 CPU |
 
 | 任务 | 本机耗时 | 计时范围 |
 |---|---:|---|
@@ -89,7 +100,7 @@
 | **完整重训 25 次，MPS** | **约 15 分钟** | 估算，按 5 个模型的实测总时间乘以 5 |
 | **完整重训 25 次，CPU** | **约 2.6 小时** | 估算，按本机 4 线程各模型前 2 轮的均值外推 |
 
-两项估算均不含下载和最终测试。完整实验共 1,000 轮，每轮 38 个批次，合计 **38,000 次参数更新**。这台 Mac 的训练进程峰值内存占用约 1.8 GiB。按本次数据量和批大小，建议安排 **8 GB 或更多系统内存、5 GB 可用磁盘**。这是留有余量的建议，未测试最低配置。
+两项估算均不含下载和最终测试。完整实验共 1,000 轮，每轮 38 个批次，合计 **38,000 次参数更新**。这台 Mac 的训练进程峰值内存占用约 1.8 GiB。按本次数据量和批大小，建议为 Mac 或 CPU 版准备 **8 GB 或更多系统内存、5 GB 可用磁盘**。安装 CUDA 版还需为 GPU 运行库和下载缓存预留额外空间。以上为建议值，未实测最低内存或显存要求。
 
 <details>
 <summary>查看计算量、内存与耗时的估算方法</summary>
@@ -104,16 +115,22 @@
 
 ## 复现步骤
 
-先安装 Git 和 64 位 Python 3.12。仓库为私有时，用有访问权限的 GitHub 账号克隆。已经下载项目的读者直接进入根目录，选用对应系统的命令即可。
+先安装 Git 和 64 位 Python 3.12。已经下载项目的读者可以直接进入项目根目录，按操作系统选择下面的命令。
 
 ```bash
 git clone https://github.com/TanTaiwoo07/cat-dog-classification.git
 cd cat-dog-classification
 ```
 
-[Windows](#windows) · [Linux](#linux) · [macOS](#macos) · [重新评估](#恢复数据并重新评估) · [从零训练](#从零训练并保留原结果)
+[Windows](#windows) · [Linux](#linux) · [macOS](#macos) · [检查设备](#检查设备与预测) · [重新评估](#恢复数据并重新评估) · [从零训练](#从零训练并保留原结果)
 
-下面直接调用[虚拟环境中的 Python](https://docs.python.org/3.12/library/venv.html)，无需激活环境。Windows 和 Linux 使用 [PyTorch 官方 CPU 安装源及版本配对](https://pytorch.org/get-started/previous-versions/)。Windows x64 和 Linux x86-64 已通过依赖解析检查。两组 PyTorch 版本均在 Mac 上通过预测和数值复核，尚未在 Windows 或 Linux 上实跑。
+下面直接调用[虚拟环境中的 Python](https://docs.python.org/3.12/library/venv.html)，无需激活环境。装好依赖后，单图预测和答辩复核可以离线运行。
+
+**Windows 和 Linux 先选择安装包。** 下面以 PyTorch 2.14.1 和 torchvision 0.29.1 为例。项目会自动选设备，安装包需要与硬件和驱动匹配。
+
+- **有 NVIDIA 显卡**时，先在终端运行 `nvidia-smi` 确认驱动可以识别显卡。示例使用 CUDA 13.0 构建 `cu130`。若显卡或驱动需要其他版本，请根据 [PyTorch 官方安装指南](https://pytorch.org/get-started/locally/)和[版本配对表](https://pytorch.org/get-started/previous-versions/)选择合适的构建。
+- **只使用 CPU** 时，将安装命令末尾的 `/cu130` 换成 `/cpu`。其他命令相同。
+- **之前已装 CPU 版，想切换到 CUDA** 时，在安装 `torch` 和 `torchvision` 的那条命令中将 `pip install` 换成 `pip install --force-reinstall`，使用相应 CUDA 安装源。只更新 `requirements.txt` 中的依赖不一定会替换已安装的 CPU 版。
 
 ### Windows
 
@@ -123,8 +140,9 @@ cd cat-dog-classification
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install torch==2.14.1 torchvision==0.29.1 `
-    --index-url https://download.pytorch.org/whl/cpu
+    --index-url https://download.pytorch.org/whl/cu130
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe compute_device.py
 .\.venv\Scripts\python.exe predict_cnn.py
 .\.venv\Scripts\python.exe verify_ablation.py
 ```
@@ -137,8 +155,9 @@ py -3.12 -m venv .venv
 python3.12 -m venv .venv
 ./.venv/bin/python -m pip install --upgrade pip
 ./.venv/bin/python -m pip install torch==2.14.1 torchvision==0.29.1 \
-    --index-url https://download.pytorch.org/whl/cpu
+    --index-url https://download.pytorch.org/whl/cu130
 ./.venv/bin/python -m pip install -r requirements.txt
+./.venv/bin/python compute_device.py
 ./.venv/bin/python predict_cnn.py
 ./.venv/bin/python verify_ablation.py
 ```
@@ -152,11 +171,26 @@ python3.12 -m venv .venv
 ./.venv/bin/python -m pip install --upgrade pip
 ./.venv/bin/python -m pip install torch==2.15.0 torchvision==0.29.2 \
     numpy==2.5.5 Pillow==13.0.0
+./.venv/bin/python compute_device.py
 ./.venv/bin/python predict_cnn.py
 ./.venv/bin/python verify_ablation.py
 ```
 
-### 检查运行结果
+### 检查设备与预测
+
+[compute_device.py](compute_device.py) 会显示 PyTorch 版本、当前设备，并在该设备执行一次矩阵乘法。使用 CUDA 时还会打印显卡型号。显卡可用时，后续预测和训练会自动沿用相同的选择规则。
+
+| 检查结果 | 含义和处理方法 |
+|---|---|
+| `计算设备 CUDA` 且矩阵乘法通过 | PyTorch 已经能在 NVIDIA GPU 上执行计算 |
+| `计算设备 MPS` 且矩阵乘法通过 | PyTorch 已经能在 Apple GPU 上执行计算 |
+| `计算设备 CPU` | 可以直接运行。如果预期使用 NVIDIA 显卡，检查下面两项 |
+| `PyTorch 的 CUDA 版本 未包含 CUDA` | 确认用了项目虚拟环境，并从适合本机的 CUDA 安装源重新安装 |
+| 已显示 CUDA 版本，但 `CUDA 可用 False` | 检查驱动、`nvidia-smi` 和当前进程能够访问的 GPU |
+
+[设备测试](tests/test_devices.py)包括平台选择、训练、权重转存和预测。Windows 运行 `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`，Linux 和 macOS 运行 `./.venv/bin/python -m unittest discover -s tests -v`。测试会在 CPU 和本机实际可用的加速设备上各跑一次小批量训练。
+
+> 本次已在 Mac 上实测 MPS 和 CPU。Windows x64 和 Linux x86-64 的 CPU、CUDA 13.0 安装包均已通过依赖解析，设备选择采用模拟测试，尚未在 NVIDIA GPU 上实跑。
 
 [predict_cnn.py](predict_cnn.py) 默认加载 `improved_42.pt`，对 `cat.png` 预测为猫，概率约 **93.20%**。页首对比图用的是种子 **44**。要换照片或权重，在脚本名后追加 `data/oxford/images/samoyed_84.jpg --variant residual_se --seed 44`，即可重现第 8 页的误判。
 
@@ -164,7 +198,7 @@ python3.12 -m venv .venv
 
 ### 恢复数据并重新评估
 
-仓库附带 32 张首批训练图片和 3 张萨摩耶样例。[pet_data.py](pet_data.py) 下载其余实验所需的原始数据和标注，重新生成图片清单。[ablation.py](ablation.py#L150-L191) 核对训练源码和清单的指纹。匹配时复用 25 份权重，重新生成 [4 份结果表](results/ablation/)。若指纹变化，程序会重新训练并更新相应的权重。需要保留已有实验时，请在独立副本中运行。
+仓库附带 32 张首批训练图片和 3 张萨摩耶样例。[pet_data.py](pet_data.py) 下载完整数据和标注，恢复图片清单。[ablation.py](ablation.py#L183-L214) 默认只评估 25 份已训练权重，不会触发训练。它把本机的结果写入 `results/evaluation/`，保留[原始实验记录](results/ablation/)。不同设备的置信度末位可能略有差异。
 
 **Windows PowerShell**
 
@@ -182,23 +216,21 @@ python3.12 -m venv .venv
 
 ### 从零训练并保留原结果
 
-只想重训时，先运行上节的 `pet_data.py`，然后直接使用下面的命令。它将输出目录改为 `results/retrain/`。第一次运行从随机权重开始，原始的 `results/ablation/` 保持不变。中断后重跑同一条命令会跳过已完成且指纹匹配的训练。若要再做一套独立实验，请换一个新目录名。
+准备好完整数据后使用 `--retrain`，无需先评估归档权重。程序在 `results/retrain/` 里从随机权重开始训练，按验证集选轮，然后在同一批测试图上评估。
 
 **Windows PowerShell**
 
 ```powershell
-.\.venv\Scripts\python.exe -c "import ablation as a
-a.OUTPUT = a.ROOT / 'results' / 'retrain'
-a.main()"
+.\.venv\Scripts\python.exe ablation.py --retrain
 ```
 
 **Linux 和 macOS**
 
 ```bash
-./.venv/bin/python -c "import ablation as a
-a.OUTPUT = a.ROOT / 'results' / 'retrain'
-a.main()"
+./.venv/bin/python ablation.py --retrain
 ```
+
+中断后重复运行同一命令，程序会复用训练源码、数据清单、设备类型和模型配置相符的完整权重。未完成的那一组从头训练。切换设备类型或修改训练代码前，可另存 `results/retrain/` 保留上次训练记录。
 
 完成后查看 `results/retrain/summary.csv`，按 `variant` 和 `seed` 对照 `runs.csv`。单图预测和答辩复核脚本仍默认读取归档权重。
 

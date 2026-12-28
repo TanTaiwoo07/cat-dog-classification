@@ -21,3 +21,5 @@ __pycache__/
 /results/tmp*/
 /results/improved/tmp*/
 /results/ablation/tmp*/
+/results/evaluation/
+/results/retrain/

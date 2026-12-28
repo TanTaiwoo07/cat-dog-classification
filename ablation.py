@@ -1,4 +1,5 @@
-"""同一训练方案下对比五种网络，每个随机种子独立训练、按验证集选轮。"""
+"""默认评估 25 份归档权重。使用 --retrain 在独立目录训练或续跑。"""
+import argparse
 import hashlib
 import os
 import statistics
@@ -10,15 +11,16 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
+from compute_device import DEVICE, device_summary
 from pet_data import ROOT, load_manifest
 from train_cnn import (BATCH_SIZE, CLASS_NAMES, IMAGE_SIZE, SmallCNN, load_images,
-                       split_rows, test_model, write_csv)
-from train_cnn_optimized import (DEVICE, EPOCHS, MAX_LR, ImprovedCNN, train_one_epoch,
-                                 validate)
+                       snapshot_weights, split_rows, test_model, write_csv)
+from train_cnn_optimized import EPOCHS, MAX_LR, ImprovedCNN, train_one_epoch, validate
 
 SEEDS = (42, 43, 44, 45, 46)
 VARIANTS = ("small", "improved", "residual", "se", "residual_se")
-OUTPUT = ROOT / "results" / "ablation"
+ARCHIVE = ROOT / "results" / "ablation"
+OUTPUT = ARCHIVE  # 保留原先通过 ablation.OUTPUT 指定训练目录的用法。
 
 
 class ChannelAttention(nn.Module):
@@ -97,7 +99,7 @@ def fit(variant, seed, train, validation):
         if score > best:
             best = score
             best_epoch = epoch
-            weights = {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()}
+            weights = snapshot_weights(model)
         history.append(dict(variant=variant, seed=seed, epoch=epoch, train_loss=loss,
                             train_accuracy=accuracy, validation_loss=val_loss,
                             validation_accuracy=val_accuracy, selected=0))
@@ -127,8 +129,12 @@ def evaluate(paths, test_rows, staging):
     for path in paths:
         saved = torch.load(path, map_location="cpu", weights_only=True)
         variant, seed = saved["variant"], saved["seed"]
+        if (path.stem != f"{variant}_{seed}" or tuple(saved["class_names"]) != CLASS_NAMES
+                or saved["image_size"] != IMAGE_SIZE):
+            raise ValueError(f"权重文件的模型、种子、类别或尺寸不匹配：{path.name}")
         model = build_model(variant)
         model.load_state_dict(saved["model_state_dict"])
+        model.to(DEVICE)
         rows = test_model(model, test_rows, test, path.stem)
         predictions.extend(dict(variant=variant, seed=seed, **r) for r in rows)
         history.extend(saved["history"])
@@ -140,15 +146,50 @@ def evaluate(paths, test_rows, staging):
                             validation_accuracy=saved["history"][epoch-1]["validation_accuracy"],
                             test_correct=correct, test_count=len(rows), cat_correct=cats,
                             dog_correct=correct-cats, test_accuracy=correct/len(rows),
-                            checkpoint=str(path.relative_to(ROOT))))
+                            checkpoint=path.relative_to(ROOT).as_posix()))
     write_csv(staging / "training_history.csv", history)
     write_csv(staging / "predictions.csv", predictions)
     write_csv(staging / "runs.csv", metrics)
     write_csv(staging / "summary.csv", summarize(metrics))
 
 
-def main():
+def training_id():
+    """只对新训练做续跑判断，避免把不同后端的训练混到同一组。"""
+    fingerprint = hashlib.sha256()
+    fingerprint.update(DEVICE.type.encode())
+    for source in (Path(__file__), ROOT / "compute_device.py", ROOT / "train_cnn.py",
+                   ROOT / "train_cnn_optimized.py", ROOT / "data" / "manifest.csv"):
+        fingerprint.update(source.read_bytes())
+    return fingerprint.hexdigest()
+
+
+def train_variants(paths, train_rows, val_rows, staging):
+    run_id = training_id()
+    train = load_images(ROOT, train_rows)
+    validation = DataLoader(load_images(ROOT, val_rows), batch_size=BATCH_SIZE)
+    for index, ((variant, seed), path) in enumerate(paths.items(), start=1):
+        if path.exists():
+            previous = torch.load(path, map_location="cpu", weights_only=True)
+            if (previous.get("run_id") == run_id and previous.get("variant") == variant
+                    and previous.get("seed") == seed):
+                print("复用已完成训练", path.name, flush=True)
+                continue
+        saved = fit(variant, seed, train, validation)
+        torch.save(dict(run_id=run_id, **saved), staging / path.name)
+        os.replace(staging / path.name, path)
+        print(f"已完成 {index}/{len(paths)}，{path.stem} 选中第 {saved['selected_epoch']} 轮", flush=True)
+
+
+def main(*, retrain=False):
     torch.set_num_threads(4)
+    output = ROOT / "results" / "retrain" if retrain else OUTPUT
+    # 归档权重来自原始实验。新设备的评估结果另存，避免覆盖答辩的数据。
+    archived = output == ARCHIVE
+    reports = ROOT / "results" / "evaluation" if archived else output
+    folder = output / "checkpoints"
+    paths = {(v, s): folder / f"{v}_{s}.pt" for s in SEEDS for v in VARIANTS}
+    print(device_summary(), "· 评估归档权重" if archived else f"· 训练 {len(paths)} 组，每组 {EPOCHS} 轮",
+          flush=True)
     manifest = load_manifest()
     train_rows = split_rows(manifest, "train", 600)
     val_rows = split_rows(manifest, "validation", 60)
@@ -156,37 +197,24 @@ def main():
     all_rows = train_rows + val_rows + test_rows
     if len({r["image_id"] for r in all_rows}) != len(all_rows):
         raise ValueError("数据集有重复图片编号")
-    fingerprint = hashlib.sha256()
-    for source in (Path(__file__), ROOT / "train_cnn.py", ROOT / "train_cnn_optimized.py",
-                   ROOT / "data" / "manifest.csv"):
-        fingerprint.update(source.read_bytes())
-    run_id = fingerprint.hexdigest()
-    folder = OUTPUT / "checkpoints"
-    folder.mkdir(parents=True, exist_ok=True)
-    print(f"{DEVICE}，每组 {EPOCHS} 轮，5 个种子 × 5 种模型", flush=True)
-    train = load_images(ROOT, train_rows)
-    validation = DataLoader(load_images(ROOT, val_rows), batch_size=BATCH_SIZE)
-    paths = []
-    with TemporaryDirectory(dir=OUTPUT) as tmp:
+    if archived:
+        for path in paths.values():
+            if not path.is_file():
+                raise FileNotFoundError(f"缺少 {path.name}，请恢复归档权重或使用 --retrain 重新训练。")
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
+    reports.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=reports) as tmp:
         staging = Path(tmp)
-        for seed in SEEDS:
-            for variant in VARIANTS:
-                path = folder / f"{variant}_{seed}.pt"
-                paths.append(path)
-                if path.exists():
-                    previous = torch.load(path, map_location="cpu", weights_only=True)
-                    if previous.get("run_id") == run_id:
-                        print("复用已完成训练", path.name, flush=True)
-                        continue
-                saved = fit(variant, seed, train, validation)
-                torch.save(dict(run_id=run_id, **saved), staging / path.name)
-                os.replace(staging / path.name, path)
-                print(f"已完成 {len(paths)}/25，{path.stem} 选中第 {saved['selected_epoch']} 轮", flush=True)
-        # 等所有轮次都由验证集选好后，再统一读测试图片。
-        evaluate(paths, test_rows, staging)
+        if not archived:
+            train_variants(paths, train_rows, val_rows, staging)
+        evaluate(paths.values(), test_rows, staging)
         for path in staging.glob("*.csv"):
-            os.replace(path, OUTPUT / path.name)
+            os.replace(path, reports / path.name)
+    print("结果目录", reports)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--retrain", action="store_true", help="在 results/retrain 下训练，复用已完成的同配置权重")
+    main(retrain=parser.parse_args().retrain)

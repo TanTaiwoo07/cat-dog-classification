@@ -16,6 +16,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageFilter, ImageOps
 
+from compute_device import device_summary
 from pet_data import ROOT, load_manifest
 from predict import ResNet18Classifier, prepare_canvas, prepare_mask
 
@@ -271,6 +272,7 @@ def write_csv(path: Path, rows: Sequence[Mapping[str, object]]) -> None:
 
 def main() -> None:
     torch.set_num_threads(min(4, torch.get_num_threads()))
+    print(device_summary(), flush=True)
     try:
         samples = [sample for sample in load_manifest() if sample["split"] in EVALUATION_SPLITS]
     except FileNotFoundError as error:

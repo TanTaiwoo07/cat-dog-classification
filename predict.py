@@ -8,6 +8,7 @@ from torchvision.models import ResNet18_Weights, resnet18
 from torchvision.transforms import InterpolationMode
 from torchvision.transforms import functional as TF
 
+from compute_device import DEVICE, device_summary
 
 ROOT = Path(__file__).resolve().parent
 WEIGHTS = ResNet18_Weights.IMAGENET1K_V1
@@ -61,7 +62,7 @@ def group_scores(probabilities: torch.Tensor) -> dict[str, torch.Tensor]:
 
 def decode_predictions(logits: torch.Tensor) -> list[Prediction]:
     # 用双精度做概率计算，避免归并后的舍入误差跨过阈值边界。
-    probabilities = logits.softmax(dim=1, dtype=torch.float64)
+    probabilities = logits.cpu().softmax(dim=1, dtype=torch.float64)
     scores_by_group = group_scores(probabilities)
     best_scores, best_indices = probabilities.max(dim=1)
     categories = WEIGHTS.meta["categories"]
@@ -79,11 +80,11 @@ def decode_predictions(logits: torch.Tensor) -> list[Prediction]:
 
 class ResNet18Classifier:
     def __init__(self) -> None:
-        self.model = resnet18(weights=WEIGHTS).eval()
+        self.model = resnet18(weights=WEIGHTS).to(DEVICE).eval()
 
     def forward(self, batch: torch.Tensor) -> torch.Tensor:
         with torch.inference_mode():
-            return self.model(batch)
+            return self.model(batch.to(DEVICE))
 
     def predict_canvases(self, canvases: list[Image.Image]) -> list[Prediction]:
         batch = torch.stack([encode_canvas(canvas) for canvas in canvases])
@@ -95,6 +96,7 @@ def main() -> None:
     parser.add_argument("image", type=Path, nargs="?", default=ROOT / "cat.png")
     args = parser.parse_args()
     torch.set_num_threads(min(4, torch.get_num_threads()))
+    print(device_summary())
 
     try:
         with Image.open(args.image) as image:

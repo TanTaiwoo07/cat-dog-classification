@@ -1,8 +1,6 @@
 """从零训练改进版 CNN，复用原实验的数据划分和评测方式。"""
 
 import os
-from copy import deepcopy
-from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
@@ -10,16 +8,16 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Subset
 
+from compute_device import DEVICE, device_summary
 from pet_data import ROOT, load_manifest
 from train_cnn import (
     BATCH_SIZE, CLASS_NAMES, IMAGE_SIZE, SEED, TRAIN_SIZES,
-    load_images, split_rows, test_model, write_csv,
+    load_images, snapshot_weights, split_rows, test_model, write_csv,
 )
 
 EPOCHS = 40
 MAX_LR = 0.003
 PADDING = 8
-DEVICE = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 
 
 def conv_block(in_channels, out_channels):
@@ -70,11 +68,12 @@ def augment(images):
 
 def train_one_epoch(model, batches, optimizer, scheduler):
     model.train()
-    loss_sum = torch.zeros((), device=DEVICE)
-    correct = torch.zeros((), device=DEVICE, dtype=torch.long)
+    device = next(model.parameters()).device
+    loss_sum = torch.zeros((), device=device)
+    correct = torch.zeros((), device=device, dtype=torch.long)
     for images, labels in batches:
-        images = augment(images).to(DEVICE)
-        labels = labels.to(DEVICE)
+        images = augment(images).to(device)
+        labels = labels.to(device)
         optimizer.zero_grad()
         logits = model(images)
         loss = F.cross_entropy(logits, labels)
@@ -90,7 +89,8 @@ def train_one_epoch(model, batches, optimizer, scheduler):
 @torch.inference_mode()
 def validate(model, batches):
     model.eval()
-    scores = torch.cat([model(images.to(DEVICE)).cpu() for images, _ in batches])
+    device = next(model.parameters()).device
+    scores = torch.cat([model(images.to(device)).cpu() for images, _ in batches])
     labels = batches.dataset.tensors[1]
     correct = (scores.argmax(1) == labels).sum().item()
     return correct / len(labels), F.cross_entropy(scores, labels).item()
@@ -122,7 +122,7 @@ def train_model(train_data, validation_data, count):
         if score > best_score:
             best_score = score
             best_epoch = epoch
-            best_weights = deepcopy(model.state_dict())
+            best_weights = snapshot_weights(model)
         history.append(dict(run=f"improved_{count}", train_per_class=count,
                             epoch=epoch, train_loss=loss, train_accuracy=accuracy,
                             validation_loss=val_loss, validation_accuracy=val_accuracy,
@@ -130,12 +130,12 @@ def train_model(train_data, validation_data, count):
         print(f"每类 {count} | 第 {epoch:2}/{EPOCHS} 轮 | 训练 {accuracy:.1%} "
               f"损失 {loss:.4f} | 验证 {val_accuracy:.1%} 损失 {val_loss:.4f}", flush=True)
     history[best_epoch - 1]["selected"] = 1
-    return {k: v.cpu() for k, v in best_weights.items()}, best_epoch, history
+    return best_weights, best_epoch, history
 
 
 def main():
     torch.set_num_threads(4)
-    print(f"设备 {DEVICE}，从零训练，每组 {EPOCHS} 轮", flush=True)
+    print(f"{device_summary()}，从零训练，每组 {EPOCHS} 轮", flush=True)
     manifest = load_manifest()
     train_rows = split_rows(manifest, "train", max(TRAIN_SIZES))
     val_rows = split_rows(manifest, "validation", 60)
@@ -152,7 +152,7 @@ def main():
         selected[count] = (weights, epoch)
         history.extend(records)
 
-    # 选定两套权重后再打开测试照片。用 CPU 复用原版的评测函数。
+    # 选定两套权重后再打开测试照片，复用原版的评测函数。
     test = load_images(ROOT, test_rows)
     metrics, predictions = [], []
     results = ROOT / "results" / "improved"
@@ -160,7 +160,7 @@ def main():
     with TemporaryDirectory(dir=results) as temp:
         staging = Path(temp)
         for count, (weights, epoch) in selected.items():
-            model = ImprovedCNN()
+            model = ImprovedCNN().to(DEVICE)
             model.load_state_dict(weights)
             run = f"improved_{count}"
             rows = test_model(model, test_rows, test, run)

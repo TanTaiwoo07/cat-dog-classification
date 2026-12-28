@@ -2,7 +2,6 @@
 
 import csv
 from collections import Counter
-from copy import deepcopy
 from pathlib import Path
 
 import torch
@@ -10,6 +9,8 @@ from PIL import Image, ImageOps
 from torch import nn
 from torch.utils.data import DataLoader, Subset, TensorDataset
 from torchvision import transforms
+
+from compute_device import DEVICE, device_summary
 
 SEED = 42
 IMAGE_SIZE = 96
@@ -75,29 +76,38 @@ def load_images(root, rows):
 
 def train_one_epoch(model, batches, optimizer, loss_function):
     model.train()
-    total_loss = 0.0
+    device = next(model.parameters()).device
+    total_loss = torch.zeros((), device=device)
     total_count = 0
     for images, labels in batches:
+        images, labels = images.to(device), labels.to(device)
         optimizer.zero_grad()
         logits = model(images)
         loss = loss_function(logits, labels)
         loss.backward()
         optimizer.step()
-        total_loss += loss.item() * len(labels)
+        total_loss += loss.detach() * len(labels)
         total_count += len(labels)
-    return total_loss / total_count
+    return total_loss.item() / total_count
 
 
 def predict_probabilities(model, batches):
     model.eval()
+    device = next(model.parameters()).device
     with torch.inference_mode():
-        return torch.cat([model(images).softmax(dim=1) for images, _ in batches])
+        # 只把每张图的两个分数取回 CPU，便于和标签、CSV 记录核对。
+        return torch.cat([model(images.to(device)).softmax(dim=1).cpu() for images, _ in batches])
+
+
+def snapshot_weights(model):
+    """在 CPU 上独立保存当前权重，后续优化步骤不能修改已选中的参数。"""
+    return {name: value.detach().to("cpu", copy=True) for name, value in model.state_dict().items()}
 
 
 def train_model(train_data, validation_data, train_indices, train_per_class):
     # 两次训练从相同的初始化出发，各自使用固定的打乱顺序。
     torch.manual_seed(SEED)
-    model = SmallCNN()
+    model = SmallCNN().to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
     loss_function = nn.CrossEntropyLoss()
     train_batches = DataLoader(
@@ -123,7 +133,7 @@ def train_model(train_data, validation_data, train_indices, train_per_class):
         if accuracy > best_accuracy:
             best_accuracy = accuracy
             best_epoch = epoch
-            best_weights = deepcopy(model.state_dict())
+            best_weights = snapshot_weights(model)
         history.append(
             {
                 "run": run,
@@ -171,6 +181,7 @@ def main():
     from pet_data import ROOT, load_manifest
 
     torch.set_num_threads(min(4, torch.get_num_threads()))
+    print(device_summary(), flush=True)
     manifest = load_manifest()
     train_rows = split_rows(manifest, "train", max(TRAIN_SIZES))
     validation_rows = split_rows(manifest, "validation", 60)
@@ -204,7 +215,7 @@ def main():
     all_predictions = []
     for train_per_class, best_weights, best_epoch in selected_models:
         run = f"cnn_{train_per_class}"
-        best_model = SmallCNN()
+        best_model = SmallCNN().to(DEVICE)
         best_model.load_state_dict(best_weights)
         predictions = test_model(best_model, test_rows, test_data, run)
         all_predictions.extend(predictions)
