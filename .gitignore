@@ -1,0 +1,23 @@
+# 本地环境、凭据和编辑器临时文件
+.venv/
+venv/
+.env
+.env.*
+*.pem
+*.key
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+~$*
+.idea/
+.vscode/
+*.part
+*.tmp
+
+# pet_data.py 负责恢复原始数据。已入库的 35 张样例仍由 Git 跟踪。
+/data/downloads/
+/data/oxford/
+/results/tmp*/
+/results/improved/tmp*/
+/results/ablation/tmp*/

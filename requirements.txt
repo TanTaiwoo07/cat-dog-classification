@@ -1,0 +1,5 @@
+# Python 3.12. Install torch and torchvision together to resolve a compatible pair.
+torch>=2.2,<3
+torchvision>=0.17,<1
+numpy>=1.26,<3
+Pillow>=10,<14
