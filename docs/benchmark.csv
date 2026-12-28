@@ -1,0 +1,6 @@
+variant,seed,train_images,validation_images,batch_size,parameters,conv_linear_macs_per_image,mps_epochs,mps_fit_seconds,mps_sampled_max_tensor_mib,mps_sampled_max_driver_mib,cpu_threads,cpu_epoch1_seconds,cpu_epoch2_seconds
+small,42,1200,120,32,23714,25215104,40,12.3514,51.22,1080.45,4,1.5683,1.6167
+improved,42,1200,120,32,841570,427327872,40,38.2332,305.32,1127.14,4,10.8367,10.8820
+residual,42,1200,120,32,841570,427327872,40,37.5806,305.61,1117.14,4,10.9444,10.7848
+se,42,1200,120,32,856630,427342464,40,45.4772,369.73,1117.14,4,11.6080,12.0917
+residual_se,42,1200,120,32,856630,427342464,40,46.9091,373.11,1117.14,4,11.0066,11.0233

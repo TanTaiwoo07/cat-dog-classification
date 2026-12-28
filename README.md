@@ -1,173 +1,215 @@
-# 猫狗图像分类
+# 猫狗图像分类 · 残差连接与 SE 通道注意力
 
-**在同一个八层卷积神经网络上，加入残差连接和 SE 通道注意力，能让它更准确地识别猫狗吗？** 我们从随机权重开始训练，在同一批 200 张测试照片上比较了 5 种结构，每种结构跑 5 个随机种子。普通八层 CNN 的平均准确率为 **84.7%**，加入两种模块后为 **82.8%**。这组数据只支持本次设置下的比较。
+[答辩 PPT](docs/presentation/cat-dog-classification.pptx) · [逐次按键讲稿](docs/presentation/speaker-notes.pdf) · [模型权重](results/ablation/checkpoints/) · [实验结果](#实验结果) · [网络结构](#网络结构) · [运行环境与算力](#运行环境与算力) · [三平台复现](#复现步骤)
 
-[上台版 PowerPoint](docs/presentation/cat-dog-classification.pptx) · [逐次按键对照稿 PDF](docs/presentation/speaker-notes.pdf) · [模型源码](ablation.py) · [训练权重](results/ablation/checkpoints/) · [实验汇总](results/ablation/summary.csv)
+给卷积神经网络（CNN）加上残差连接和压缩与激励模块（SE），识别猫狗会更准吗？我们用 PyTorch 从零训练了一个三层基线和四种八层模型，每种训练 5 次。**普通八层 CNN 的平均测试准确率最高，为 84.7%**。同时加入两种模块的组合版为 82.8%。
 
-PPT 共 17 页，其中 9 页用于主讲，另有 8 页隐藏备查。演讲稿在每页的演讲者备注中。下载后用 PowerPoint 放映可以按次播放第 3、4、7 页的动画。PDF 可用于逐步对照画面和讲稿。
+![同用种子 44，普通八层和组合版都认对了猫。对右边的萨摩耶，普通八层预测为狗，得分 99.79%，组合版预测为猫，得分 54.47%。](docs/figures/predictions.png)
 
-## 用已训练的 CNN 试一张图
+种子 44 下，两版模型都认对了[第 2 页的猫照](cat.png)，却对[第 8 页的萨摩耶](data/oxford/images/samoyed_84.jpg)给出了不同判断。图中百分比是单张照片的预测概率。左图用于演示，右图来自测试集。
 
-在 Mac 终端执行以下命令。已经下载仓库时，进入项目根目录，从创建虚拟环境开始即可。
+## 实验结果
+
+我们将 [Oxford-IIIT Pet 照片](data/manifest.csv)分成互不重叠的三组，1,200 张用于训练，120 张用于验证，200 张用于测试。每组猫狗各半。每种结构使用种子 42 至 46 各训练一次，先用验证集选出权重，再在同一批测试图上评分。
+
+| 模型 | 平均准确率 | 标准差¹ | 最低至最高 | 可训练参数 | `--variant` |
+|---|---:|---:|---:|---:|---|
+| 三层 CNN | 59.9% | 3.5 | 54.5%–63.5% | 23,714 | `small` |
+| **普通八层** | **84.7%** | 2.9 | 80.0%–88.0% | 841,570 | `improved` |
+| 八层 + 残差 | 81.5% | 3.5 | 77.5%–86.5% | 841,570 | `residual` |
+| 八层 + SE | 80.9% | 2.1 | 79.5%–84.5% | 856,630 | `se` |
+| 八层 + 残差 + SE | 82.8% | 6.1 | 72.5%–88.0% | 856,630 | `residual_se` |
+
+¹ 表中采用样本标准差，单位为百分点，反映 5 个随机种子下准确率的波动。
+
+[结果汇总](results/ablation/summary.csv) · [25 次训练明细](results/ablation/runs.csv) · [1,000 条逐轮记录](results/ablation/training_history.csv)
+
+### 为什么要按种子配对
+
+普通八层和组合版的最高分都是 88.0%，出现在不同种子下。把同一种子的两次训练连起来看，组合版在 5 对中只领先 1 次。即使去掉差距最大的种子 44，其余 4 对中，组合版仍平均低 0.5 个百分点。
+
+![普通八层与组合版按种子配对。种子 42 到 46 的组合版减普通版依次为 −1.5、+3.0、−7.5、−1.5、−2.0 个百分点。](docs/figures/paired-accuracy.png)
+
+### SE 的效果取决于是否接入残差
+
+在四种八层模型中，每次只切换 SE，就能分别测出它在两种条件下的作用。
+
+- **没有残差连接时**，加上 SE 后，平均准确率从 84.7% 降到 80.9%，下降 3.8 个百分点。
+- **有残差连接时**，加上 SE 后，平均准确率从 81.5% 升到 82.8%，提高 1.3 个百分点。
+
+这两次变化的差值是 **1.3 − (−3.8) = 5.1 个百分点**，即这次实验测得的交互效应。
+
+### 哪些照片改变了结果
+
+从普通八层换到组合版后，按种子和图片编号对齐[逐图预测](results/ablation/predictions.csv)。组合版在猫照上改对 33 次、改错 22 次，在狗照上改对 34 次、改错 64 次。两类合计少答对 19 次，除以 1,000 对预测，正好解释了 **1.9 个百分点**的差距。
+
+这 1,000 对预测只涉及 200 张不同照片。我们已经依据这批结果比较过模型，如果要估计最终模型在新照片上的表现，还需要一批独立测试图。
+
+## 网络结构
+
+[预处理](train_cnn.py#L22-L28)将 RGB 照片等比缩放、中心裁剪到 96 × 96。[八层 CNN](train_cnn_optimized.py#L25-L56) 把像素值映射到 [−1, 1]，再送入四组卷积。每组包含两层 3 × 3 卷积，组末用最大池化将高宽减半。最后对 192 张特征图分别取平均值，经过 Dropout（训练时丢弃率 0.25）和全连接层，输出猫、狗两个分数。
+
+![八层卷积网络。四组池化后的形状依次为 32×48×48、64×24×24、128×12×12、192×6×6。第一组先用 SE 给特征图加权，再与补齐通道的输入相加。](docs/figures/architecture.png)
+
+图中尺寸按通道数、高、宽排列，BN 表示批归一化。四种八层模型共用同一套卷积结构，差别在每组第二次批归一化之后。
+
+- [压缩与激励模块（SE）](ablation.py#L24-L37) 先对每个通道取空间平均值，再让所有均值一起经过两层全连接和中间的 ReLU。第一组的维度为 `32 → 4 → 32`。Sigmoid 给出 32 个权重，同一通道的所有位置共享一个权重。
+- [残差连接](ablation.py#L40-L56) 让输入绕过卷积分支。第一组把 3 个通道补到 32 个，和加权后的特征逐元素相加，再做 ReLU 和池化。补零不引入可训练参数。
+
+### 从代码检查实验设计
+
+| 第 3 页 · 跟踪一个特征值 | 第 5 页 · 检查训练输入 |
+|:---:|:---:|
+| [![第 3 页，SE 乘法与残差加法的代码和实测数值](docs/figures/slide-03.png)](docs/figures/slide-03.png) | [![第 5 页，重设随机种子前后，第一批 32 张训练图的逐像素对比](docs/figures/slide-05.png)](docs/figures/slide-05.png) |
+
+[第 3、4 页的数值复核](verify_ablation.py#L35-L83) 使用 `residual_se_42.pt`。在第一组第 2 号通道的 (48, 48) 位置，批归一化后的特征值 2.3371 乘以权重 0.6275，得到约 1.4665。捷径带回归一化后的蓝色分量 −0.5373，相加后约为 0.9292。对同一通道的门控偏置分别加减 0.0001，中央差分和自动求导都得到约 −0.00314908。
+
+[第 5 页的对照](verify_ablation.py#L85-L113) 固定了照片顺序，但 SE 初始化会额外消耗随机数。建模后重设种子，普通八层和组合版首批增强图逐像素一致的数量才从 0/32 变成 32/32。
+
+[训练代码](ablation.py#L79-L108) 使用 AdamW、OneCycleLR、峰值学习率 0.003、权重衰减 0.01 和批大小 32。训练时随机水平翻转、平移，验证和测试使用固定预处理。每次训练 40 轮，优先选验证准确率最高的一轮，同分时选验证损失更低的一轮，两项都相同时保留较早的一轮。
+
+## 运行环境与算力
+
+**单图预测和答辩复核用 CPU 即可，装好依赖后可以离线运行。** [训练脚本](train_cnn_optimized.py#L19-L22)在支持 MPS 的 Mac 上使用 Apple GPU，否则使用 CPU。下面的 Windows 和 Linux 流程无需独立显卡。即使安装了 CUDA 版 PyTorch，当前代码也不会自动选择 NVIDIA GPU。
+
+| 本次实测环境 | 配置 |
+|---|---|
+| 设备 | Apple M5 Pro，18 核 CPU、20 核 GPU、48 GB 统一内存 |
+| 系统 | macOS 27.3.1 · arm64 · Python 3.12.16 |
+| 依赖 | PyTorch 2.15.0 · torchvision 0.29.2 · NumPy 2.5.5 · Pillow 13.0.0 |
+| 计算设备 | 训练和验证用 MPS，单图预测、数值复核和最终测试用 CPU |
+
+| 任务 | 本机耗时 | 计时范围 |
+|---|---:|---|
+| 普通八层预测一张猫照 | 1.09 秒 | CPU 实测，含程序启动与加载权重 |
+| 核对答辩第 2 至 9 页 | 1.25 秒 | CPU 实测，包含前向计算、梯度与记录核对 |
+| 用已有的 25 份权重重新评估 | 14.1 秒 | 实测，数据已就绪，重新生成 5,000 条预测 |
+| 从零训练普通八层一次 | 38.2 秒 | MPS 实测，种子 42，含 40 轮训练和验证 |
+| 五种结构各训练一次 | 180.6 秒 | MPS 实测，种子 42，共 200 轮 |
+| **完整重训 25 次，MPS** | **约 15 分钟** | 估算，按 5 个模型的实测总时间乘以 5 |
+| **完整重训 25 次，CPU** | **约 2.6 小时** | 估算，按本机 4 线程各模型前 2 轮的均值外推 |
+
+两项估算均不含下载和最终测试。完整实验共 1,000 轮，每轮 38 个批次，合计 **38,000 次参数更新**。这台 Mac 的训练进程峰值内存占用约 1.8 GiB。按本次数据量和批大小，建议安排 **8 GB 或更多系统内存、5 GB 可用磁盘**。这是留有余量的建议，未测试最低配置。
+
+<details>
+<summary>查看计算量、内存与耗时的估算方法</summary>
+
+- [逐模型测速记录](docs/benchmark.csv)列出了每种模型的参数量、乘加次数、MPS 用时、内存采样值和 CPU 两轮用时。测速沿用原始训练数据、批大小及优化器，单独运行，不改变表中的准确率。
+- **计算量**按卷积层和全连接层统计。输入一张 96 × 96 RGB 照片，三层约需 2,522 万次乘加，普通八层约需 4.27 亿次。这里仅计一次前向计算，省略归一化、激活、池化、逐元素运算和反向传播。
+- **MPS** 在每次训练计时前后同步设备。5 个模型各跑 40 轮共 180.55 秒，重复 5 个种子约需 903 秒。macOS 记录的峰值内存占用为 1.80 GiB。每 50 毫秒采样一次，Metal 驱动分配量最高约 1.10 GiB，包含缓存，不能与统一内存占用直接相加。
+- **CPU** 在同一台 Mac 上将 PyTorch 计算线程数设为 4，每种结构实测前 2 轮训练和验证。将各结构的平均单轮时间相加，再乘 40 轮和 5 个种子，约为 2.57 小时。其他处理器的用时会不同。单图预测和答辩复核分别启动 3 次，表中取中位数。
+- **存储**方面，项目文件约 110 MiB，完整数据下载约 774 MiB，解压后另占约 848 MiB。本机 Python 虚拟环境约 811 MiB。建议空间还考虑了 Git 历史、安装缓存及新生成的权重。
+
+</details>
+
+## 复现步骤
+
+先安装 Git 和 64 位 Python 3.12。仓库为私有时，用有访问权限的 GitHub 账号克隆。已经下载项目的读者直接进入根目录，选用对应系统的命令即可。
 
 ```bash
 git clone https://github.com/TanTaiwoo07/cat-dog-classification.git
 cd cat-dog-classification
+```
+
+[Windows](#windows) · [Linux](#linux) · [macOS](#macos) · [重新评估](#恢复数据并重新评估) · [从零训练](#从零训练并保留原结果)
+
+下面直接调用[虚拟环境中的 Python](https://docs.python.org/3.12/library/venv.html)，无需激活环境。Windows 和 Linux 使用 [PyTorch 官方 CPU 安装源及版本配对](https://pytorch.org/get-started/previous-versions/)。Windows x64 和 Linux x86-64 已通过依赖解析检查。两组 PyTorch 版本均在 Mac 上通过预测和数值复核，尚未在 Windows 或 Linux 上实跑。
+
+### Windows
+
+以下命令适用于 64 位 Windows 的 **PowerShell**。若系统没有 `py` 启动器，可先用 `python --version` 确认是 3.12，再把第一行的 `py -3.12` 替换成 `python`。
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install torch==2.14.1 torchvision==0.29.1 `
+    --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe predict_cnn.py
+.\.venv\Scripts\python.exe verify_ablation.py
+```
+
+### Linux
+
+以下 **Bash** 命令适用于使用 glibc 2.28 或更高版本的 x86-64 Linux 发行版。若创建虚拟环境时提示缺少 `venv`，请安装与 Python 3.12 对应的虚拟环境组件。
+
+```bash
 python3.12 -m venv .venv
+./.venv/bin/python -m pip install --upgrade pip
+./.venv/bin/python -m pip install torch==2.14.1 torchvision==0.29.1 \
+    --index-url https://download.pytorch.org/whl/cpu
 ./.venv/bin/python -m pip install -r requirements.txt
 ./.venv/bin/python predict_cnn.py
-```
-
-[predict_cnn.py](predict_cnn.py) 默认用普通八层模型 `improved_42.pt` 识别 [cat.png](cat.png)。把图片路径放在命令末尾就能换图。以下两次预测固定照片和种子，只更换网络结构，可以对照第 8 页的萨摩耶案例。
-
-```bash
-./.venv/bin/python predict_cnn.py data/oxford/images/samoyed_84.jpg --variant improved --seed 44
-./.venv/bin/python predict_cnn.py data/oxford/images/samoyed_84.jpg --variant residual_se --seed 44
-```
-
-## 复核答辩中的数字
-
-```bash
 ./.venv/bin/python verify_ablation.py
 ```
 
-[复核脚本](verify_ablation.py) 使用 CPU 和仓库里的样例、权重、训练记录，不会修改权重。仓库附上了种子 42 对应的第一批 32 张训练照片和 3 张萨摩耶照片。这里做的是局部计算和已有记录的核对，完整训练需另行准备数据。
+### macOS
 
-| 页码 | 核对内容 | 对应实现或记录 |
-|---|---|---|
-| 3 | 用原始猫照跟踪第 2 号通道的卷积值、SE 权重、乘积及残差相加 | `trace_gate()` 与 [组合版权重](results/ablation/checkpoints/residual_se_42.pt) |
-| 4 | 对同一通道的偏置分别加减 0.0001，比较中央差分和自动求导 | `trace_gate()` |
-| 5 | 对齐第一批训练图的编号，比较重设种子前后的增强结果 | `check_first_batch()` 与 [图片清单](data/manifest.csv) |
-| 2、6、7、9 | 复核验证集选轮、配对差值、两种模块的交互及逐个排除种子的结果 | `compare_runs()` 与 [25 次训练记录](results/ablation/runs.csv) |
-| 8 | 按相同种子和图片 ID 配对，分别统计猫狗改对、改错的次数 | `pair_photos()` 与 [5,000 条预测](results/ablation/predictions.csv) |
+以下命令对应本次实测的 Apple 芯片环境。这里固定了四个依赖的版本。
 
-使用 Python 3.12 复核。本次环境为 PyTorch 2.15.0、Torchvision 0.29.2、NumPy 2.5.5 和 Pillow 13.0.0。依赖清单允许安装兼容版本。不同版本的随机序列和浮点计算可能有差异。
+```bash
+python3.12 -m venv .venv
+./.venv/bin/python -m pip install --upgrade pip
+./.venv/bin/python -m pip install torch==2.15.0 torchvision==0.29.2 \
+    numpy==2.5.5 Pillow==13.0.0
+./.venv/bin/python predict_cnn.py
+./.venv/bin/python verify_ablation.py
+```
 
-## 选择权重
+### 检查运行结果
 
-`--variant` 选择结构，`--seed` 可选 42、43、44、45、46。每次训练 40 轮，按验证集挑选一份权重。表中取 5 次测试准确率的均值，单张图的预测得分不能代表模型整体准确率。
+[predict_cnn.py](predict_cnn.py) 默认加载 `improved_42.pt`，对 `cat.png` 预测为猫，概率约 **93.20%**。页首对比图用的是种子 **44**。要换照片或权重，在脚本名后追加 `data/oxford/images/samoyed_84.jpg --variant residual_se --seed 44`，即可重现第 8 页的误判。
 
-| `--variant` | 结构 | 平均测试准确率 |
-|---|---|---:|
-| `small` | 三层 CNN | 59.9% |
-| `improved` | 普通八层 CNN | 84.7% |
-| `residual` | 八层加残差连接 | 81.5% |
-| `se` | 八层加压缩与激励模块（SE 通道注意力） | 80.9% |
-| `residual_se` | 八层加残差连接和 SE | 82.8% |
+[verify_ablation.py](verify_ablation.py) 读取仓库附带的样例、权重和 CSV。正常完成时，重设种子后首批图片应有 **32/32** 张增强结果相同，组合版平均差为 **−1.9** 个百分点。依赖版本、硬件和计算后端可能影响随机序列与浮点结果。若缺少首批照片，先按下节恢复完整数据。
 
-[消融实验目录](results/ablation/checkpoints/) 包含上述 25 份权重。早期的单次训练还保留了 4 份权重，分别在 [原版目录](results/) 和 [改进版目录](results/improved/) 下的 `cnn_200_per_class.pt` 与 `cnn_600_per_class.pt`。这些文件名中的数字表示每个类别的训练图片数。PPT、对照稿和 29 份权重的文件校验值保存在 [SHA256SUMS](SHA256SUMS)，可在根目录执行 `shasum -a 256 -c SHA256SUMS` 检查。
+### 恢复数据并重新评估
 
-## 恢复完整数据和评估模型
+仓库附带 32 张首批训练图片和 3 张萨摩耶样例。[pet_data.py](pet_data.py) 下载其余实验所需的原始数据和标注，重新生成图片清单。[ablation.py](ablation.py#L150-L191) 核对训练源码和清单的指纹。匹配时复用 25 份权重，重新生成 [4 份结果表](results/ablation/)。若指纹变化，程序会重新训练并更新相应的权重。需要保留已有实验时，请在独立副本中运行。
 
-要重新评估 25 份权重，先下载完整数据，再运行消融实验。仓库保留了完整的划分清单，省略了原始数据压缩包、其余照片和分割掩膜。
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe pet_data.py
+.\.venv\Scripts\python.exe ablation.py
+```
+
+**Linux 和 macOS**
 
 ```bash
 ./.venv/bin/python pet_data.py
 ./.venv/bin/python ablation.py
 ```
 
-`ablation.py` 检查训练源码和数据清单的指纹，相符时自动复用已有权重并重新评估。要从零训练，请在另一个副本里先移走 `results/ablation/`，再运行 `ablation.py`。重复训练或评估会更新对应的结果文件。
+### 从零训练并保留原结果
 
-## 早期实验与离线演示
+只想重训时，先运行上节的 `pet_data.py`，然后直接使用下面的命令。它将输出目录改为 `results/retrain/`。第一次运行从随机权重开始，原始的 `results/ablation/` 保持不变。中断后重跑同一条命令会跳过已完成且指纹匹配的训练。若要再做一套独立实验，请换一个新目录名。
 
-用预训练 ResNet18 识别单张照片，再用同图对照测试遮挡、模糊、噪声、背景变化和黑白。项目也测试侧脸与卡通样本，比较拒绝预测的覆盖率与错误率，并用两种训练数据量从零训练一个小 CNN。
+**Windows PowerShell**
 
-### 打开演示
-
-下载仓库后在 Finder 中双击 [results/demo.html](results/demo.html)。选择图片、条件和强度即可看原图与扰动图，拖动阈值可查看当前图片是否需要人工复核，以及测试集上的覆盖率和接受后错误率。页面内嵌了预览图和实测结果，可以离线打开。
-
-### 复现早期实验
-
-在项目根目录使用上面的虚拟环境。准备过完整数据可跳过 `pet_data.py`。下面的训练命令会更新早期实验结果。
-
-```bash
-./.venv/bin/python predict.py
-./.venv/bin/python pet_data.py
-./.venv/bin/python experiment.py
-./.venv/bin/python train_cnn.py
-./.venv/bin/python train_cnn_optimized.py
-./.venv/bin/python demo.py
-open results/demo.html
+```powershell
+.\.venv\Scripts\python.exe -c "import ablation as a
+a.OUTPUT = a.ROOT / 'results' / 'retrain'
+a.main()"
 ```
 
-- `predict.py` 默认预测项目中的 `cat.png`。要换图，把路径放在命令末尾，例如 `./.venv/bin/python predict.py "/你的照片路径/dog.jpg"`。首次运行若本地没有权重，Torchvision 会下载权重。
-- `pet_data.py` 首次会从官方来源下载 Oxford 图片、标注和四个卡通图标。准备好 `data/manifest.csv` 后，评估和训练可分别运行。素材需要约 800 MB 下载空间，解压也会占用磁盘空间。
-- `experiment.py` 用同一个预训练模型评估原图、困难样本和受控扰动。`train_cnn.py` 分别训练两组小 CNN，并在同一批 200 张原图上测试。
-- `demo.py` 从已生成的 CSV 和模型输入预览图制作页面。如果重新跑了评估或训练，再运行一次即可更新演示。
-
-### 实验记录
-
-| 文件 | 用途 |
-|---|---|
-| `data/manifest.csv` | 查原图 ID、真实标签、数据划分、路径和来源 |
-| `results/predictions.csv` | 看每张图、每种条件的模型预测、置信度和对错 |
-| `results/metrics.csv` | 按分组比较样本数、准确率、平均最高组分数及相对原图变化 |
-| `results/risk_coverage.csv` | 查看每个阈值的接受数、错判数、覆盖率和接受后错误率 |
-| `results/training_history.csv` | 比较两组 CNN 每轮的训练损失和验证准确率 |
-| `results/cnn_test_metrics.csv` | 查看两组 CNN 选中的轮次和对同一批测试原图的准确率 |
-| `results/cnn_test_predictions.csv` | 查两组 CNN 对每张测试原图的最终预测 |
-| [代码详解.md](代码详解.md) | 逐步核对关键函数、张量形状、计算方法和复现自测 |
-| [7分钟答辩.md](7分钟答辩.md) | 早期 ResNet18 演示讲稿。最新答辩以页首的 PPT 备注和 PDF 为准 |
-
-### 预训练 ResNet18 实测结果
-
-| 测试条件 | 正确 / 评估条数 | 准确率 | 平均最高组分数 |
-|---|---:|---:|---:|
-| 未扰动 | 174 / 200 | 87.0% | 89.7% |
-| 重遮挡 | 90 / 200 | 45.0% | 80.0% |
-| 重模糊 | 38 / 200 | 19.0% | 71.3% |
-| 重噪声 | 118 / 200 | 59.0% | 83.0% |
-| 背景全灰 | 168 / 200 | 84.0% | 89.7% |
-| 黑白 | 172 / 200 | 86.0% | 90.8% |
-| 侧脸 | 6 / 8 | 75.0% | 90.6% |
-| 卡通 | 0 / 4 | 0.0% | 88.7% |
-
-验证集最高覆盖率为 1,291 / 1,680（76.8%），未达到 80% 的目标，正式结果按规则回退到 **0.0%** 阈值。预测为“其他”的版本仍进入人工复核。测试集接受 2189 / 2800 条，覆盖率 78.2%，其中错判 224 条，接受后错误率 10.2%。演示里的滑块用于探索这个取舍，正式结果使用回退值。
-
-同一批原图上的训练对照中，每类 200 张的 CNN 为 108 / 200（54.0%，第 1 轮），每类 600 张的 CNN 为 105 / 200（52.5%，第 1 轮）。ResNet18 的原图结果为 174 / 200（87.0%）。
-
-本次两组都在第 1 轮取得各自最高验证准确率。每类训练图片从 200 张增为 600 张后，验证准确率从 54.2% 升到 60.0%，同一测试集的准确率从 54.0% 变为 52.5%。两个测试分数都接近均衡数据上恒猜一类的 50%。这次训练对照说明验证结果、训练损失和测试结果都值得分别查看。
-
-## 改进版 CNN 的复现实验
-
-完整数据准备好后，运行 `./.venv/bin/python train_cnn_optimized.py` 即可从随机权重训练两组。再运行 `./.venv/bin/python demo.py`，离线页面底部会按训练规模并列展示新旧模型。原版权重和记录保留在 `results/`，新版存放在 `results/improved/`。
-
-| 训练总量 | 原版测试 | 改进版测试 | 改进版验证集选中的轮次 | 猫答对数 | 狗答对数 |
-|---|---|---|---|---|---|
-| 400 张 | 108/200（54.0%） | 146/200（73.0%） | 40（76.7%） | 69/100 | 77/100 |
-| 1,200 张 | 105/200（52.5%） | 169/200（84.5%） | 38（84.2%） | 90/100 | 79/100 |
-
-两版使用相同的训练子集、120 张验证图、200 张测试图和 96 × 96 输入。改进版每组训练 40 轮，按验证准确率选权重，同分时选验证损失更低的一轮。训练准确率统计了训练过程中随机变换过的图片。验证和测试都使用固定预处理。每个配置只跑了一次，结果反映本次组合改动，无法单独确定各项改动的贡献。
-
-`results/improved/training_history.csv` 记录每轮指标，`cnn_test_metrics.csv` 汇总成绩，`cnn_test_predictions.csv` 保存逐图预测。同目录下的两个权重文件使用 `train_cnn_optimized.ImprovedCNN` 加载。模型接收范围为 [0, 1] 的 RGB 张量，内部再缩放到 [−1, 1]。
-
-## 素材来源
-
-- 照片、物种标签与分割掩膜来自 Oxford-IIIT Pet。数据集页面列出 CC BY-SA 4.0 及原图版权说明。[Oxford-IIIT Pet 数据与许可](https://www.robots.ox.ac.uk/~vgg/data/pets/)
-- 四张卡通图来自 Twitter, Inc. 及其他贡献者的 Twemoji v14.0.2 图形，图形使用 CC BY 4.0。项目为透明图标加了白底和边距，原图链接记录在清单中。[Twemoji 图形许可](https://raw.githubusercontent.com/twitter/twemoji/v14.0.2/README.md)
-
-## 残差连接与 SE 通道注意力的消融实验
-
-在项目目录中执行以下命令。第一条需要完整的原始图片和数据清单，第二条将复核过的汇总写入离线演示。
+**Linux 和 macOS**
 
 ```bash
-./.venv/bin/python ablation.py
-./.venv/bin/python demo.py
+./.venv/bin/python -c "import ablation as a
+a.OUTPUT = a.ROOT / 'results' / 'retrain'
+a.main()"
 ```
 
-`ablation.py` 比较三层 CNN、八层 CNN、八层加残差、八层加 SE 和八层同时加两种模块。每种结构使用种子 42 到 46 各训练一次。每次固定 1,200 张训练图、120 张验证图和 200 张测试图。三层结构也按 40 轮、批大小 32、相同的数据增强和 AdamW 学习率计划重新训练。早期的 52.5% 和 84.5% 来自上面的单次对照。
+完成后查看 `results/retrain/summary.csv`，按 `variant` 和 `seed` 对照 `runs.csv`。单图预测和答辩复核脚本仍默认读取归档权重。
 
-- 在 `FeatureBlock.forward` 中，通道数较少的输入先补零，再与卷积分支相加。残差连接没有增加可训练参数。
-- 在 `ChannelAttention.forward` 中，每个通道得到一个权重。以 32 通道为例，门控网络将每张图的 32 个空间平均值压缩到 4 个数，再映射回 32 个权重。形状为 [B, 32, 1, 1] 的权重可以乘到整张特征图上。
-- 同时启用时，先给卷积结果加权，再加回输入。每个种子里的四个八层网络共享初始卷积和分类层参数值，训练时各自独立更新。三层与八层的比较同时涉及深度、通道数、批归一化和 Dropout。
-- 每轮用验证集评分。同分时比较验证损失，分数和损失都相同则保留较早的一轮。所有模型选定后，统一在 CPU 上测试。五次重复的样本标准差反映训练随机性，测试照片始终是同一批。
+## 答辩与项目资料
 
-训练中断后可重新运行。程序按脚本与清单的指纹复用完整的权重文件。要完全重跑或替换同名图片时，先将 `results/ablation` 整个目录另存，再运行上述命令。
-
-| results/ablation 下的文件 | 内容 |
+| 资料 | 用途 |
 |---|---|
-| `summary.csv` | 各结构的测试准确率均值、样本标准差与极值，准确率以 0 到 1 的小数表示 |
-| `runs.csv` | 每次选中轮次、验证分数、猫狗分别答对多少张及权重路径 |
-| `training_history.csv` | 25 次训练的 1,000 条逐轮记录 |
-| `predictions.csv` | 5,000 条预测，按模型、种子和照片 ID 定位 |
-| `checkpoints/` | 25 份权重。使用 `build_model(saved["variant"])` 创建相应模型，再加载 `saved["model_state_dict"]` |
+| [PowerPoint](docs/presentation/cat-dog-classification.pptx) · [逐次按键讲稿 PDF](docs/presentation/speaker-notes.pdf) | 9 页主讲、8 页隐藏备查。演讲稿在备注中，第 3、4、7 页有逐步动画 |
+| [25 份消融实验权重](results/ablation/checkpoints/) · [校验清单](SHA256SUMS) | 清单覆盖 PPT、PDF 和全部 29 份自训练权重，包括早期单次训练的 4 份 |
+| [早期实验与结果](docs/early-experiments.md) · [代码详解](代码详解.md) · [离线演示](results/demo.html) | 预训练 ResNet18、图像扰动、拒绝预测与早期 CNN 训练对照。下载仓库后用浏览器打开 HTML |
+
+残差连接和通道注意力的原理分别见 [Deep Residual Learning for Image Recognition](https://arxiv.org/abs/1512.03385) 和 [Squeeze-and-Excitation Networks](https://arxiv.org/abs/1709.01507)。本项目在自建的八层 CNN 上实现这两种机制。
+
+照片、物种标签和分割掩膜来自 [Oxford-IIIT Pet](https://www.robots.ox.ac.uk/~vgg/data/pets/)。早期实验的 4 张卡通图来自 [Twemoji v14.0.2](https://github.com/twitter/twemoji/tree/v14.0.2)，出处和处理方式见[素材说明](docs/early-experiments.md#素材来源)。
